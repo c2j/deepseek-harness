@@ -56,6 +56,8 @@ export interface JsonlHandleStorage {
   hasPendingSession(id: SessionId): boolean
   /** Acquire the session's cross-process write lock in its artifact directory. */
   acquireWriteLease(header: SessionHeader): Promise<SessionWriteLease>
+  /** Verify the durable fence still permits writes under the handle's epoch. */
+  assertWriteOwnership(header: SessionHeader, expectedEpoch: number): Promise<void>
   /** Drop the handle's bookkeeping on close. */
   releaseHandle(handle: JsonlSessionHandle, materialized: boolean): void
 }
@@ -74,6 +76,8 @@ export interface StorageHandleState {
   inheritedEventCount: SessionLogOffset
   /** The validated stored prefix from a write open, served to reads until the first append. */
   primed?: SessionHandleReadResult | undefined
+  /** Write epoch captured at open/create; every durable write must still match it. */
+  expectedEpoch: number
 }
 
 /**
@@ -204,8 +208,9 @@ export class JsonlSessionHandle implements SessionHandle {
     return this.run('flush', async () => {
       options?.signal?.throwIfAborted()
       if (this.access !== 'write') throw new SessionReadOnlyError(this.id, 'flush')
-      if (this.state.materialized) return // appends are durable on resolution
       await this.ensureLease()
+      await this.storage.assertWriteOwnership(this.header, this.state.expectedEpoch)
+      if (this.state.materialized) return // appends are durable on resolution
       await this.storage.persistHeader(this.header, this.state.inheritedEventCount)
       this.state.materialized = true
     })
@@ -320,6 +325,7 @@ export class JsonlSessionHandle implements SessionHandle {
     if (this.access !== 'write') throw new SessionReadOnlyError(this.id, 'append')
     if (batch.length === 0) return
     await this.ensureLease()
+    await this.storage.assertWriteOwnership(this.header, this.state.expectedEpoch)
     assertContiguous(this.id, batch, this.state.cursor)
     // Commit any pending torn-tail repair first, clearing each step's state
     // only once it lands so a failed step retries on the next mutation:

@@ -9,14 +9,26 @@
   en: b7174eab3476579d
   zh: 5ddab967320e3cff
 /dsh-cli-help/contents:
-  en: 00308bcc6dc90afd
-  zh: 16f7442b76686a02
+  en: b4c95badda4a84a0
+  zh: c15b5ec66ead54ba
 /dsh-cli-help/dsh:
   en: e0695abcf7d8b521
   zh: 712c23b3c8a115ca
 /dsh-cli-help/dsh-plugin:
-  en: adad99c125d0ac51
-  zh: f11024971184f737
+  en: efdf8609d9009b4a
+  zh: aafd1d4316c32151
+/dsh-cli-help/dsh-session:
+  en: ed7e75bbb7b3a025
+  zh: 696391d696ec54e0
+/dsh-cli-help/dsh-session-export:
+  en: 4657e7192dbdcfcb
+  zh: ea88342905e32480
+/dsh-cli-help/dsh-session-import:
+  en: 7957ea70ea27a9f4
+  zh: f5f2a3b7f09a10f9
+/dsh-cli-help/dsh-session-transfer:
+  en: 87be633ad3b9cbe9
+  zh: e5b9ebc094bc9e00
 /dsh-cli-help/dsh-acp:
   en: bcb0f84577ce5f03
   zh: 4382e617006849db

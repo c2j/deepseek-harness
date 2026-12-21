@@ -106,6 +106,19 @@ dsh --profile tui
 
 随源码发布的 Git 托管插件会在安装期间通过 `prepare` 脚本构建，而 pnpm ≥10 默认会阻止该脚本，直到使用方明确允许。首次运行 `add` 会失败，并显示 pnpm 的 `allowBuilds` 提示；dsh 还会提示应修改该 profile 的 `pnpm-workspace.yaml`。将输出的键复制到该文件后，重新运行命令即可。安装已经构建好的 tarball 或本地 checkout 时，无需加入 `allowBuilds`。
 
+<a id="session-commands"></a>
+## 会话命令
+
+`dsh session` 无需启动 profile 即可操作已持久化的 JSONL 会话。`export` 与 `transfer` 要求会话空闲：命令获取写租约、flush 日志，并在尾部轮次未闭合或被中断时拒绝执行，直到会话被恢复。它们绝不覆盖已有输出或已有远端会话。
+
+`dsh session export <id> [--output <file>]` 写出 ZIP 转移包（默认 `<cwd>/<id>.dsh-session.zip`，模式 `0600`），包含 `manifest.json`、`session.jsonl`（当前格式的逻辑日志与 header）、可选的 `workspace.json`（该会话的 workspace 绑定及归档/置顶状态）、仅含各 profile `dsh.profile.bundles` 列表的 `config.json`，以及当源 cwd 为有提交的 git 工作树时由 `git bundle create --all` 生成的可选 `repo.bundle`。凭据、`.env` 文件、profile patch、任意设置、cwd 文件与未提交的 git 变更均被排除；脏仓库会作为警告报告。`handed-off` 会话仍可被导出，用于只读审计。
+
+`dsh session import <file|-> [--cwd <abs-dir>]` 校验 ZIP 条目名、manifest 字段、SHA-256 摘要与字节数，拒绝不支持或畸形的日志，并通过官方 v0→v4 catalog 及当前格式校验还原历史格式。未给出 `--cwd` 时，源 cwd 必须在本机作为目录存在，否则导入失败。`--cwd` 必须指向已存在的绝对目录；当其 realpath 与源路径不同，或源 header 无 cwd 时，import 改写 header cwd、把会话放到目标项目目录、对账 workspace 绑定、写入 `session.rebind.json`，并打印历史事件路径保持不变的提示。它拒绝已存在的会话 id 与目录，仅从配置子集恢复缺失的 profile，把 git bundle 提取到 `$DSH_HOME/transfers/imported/<encoded-id>/repo.bundle`，写入 accepted 写入围栏，并在失败时回滚本次创建的产物。
+
+`dsh session transfer <id> --to <user@host> [--remote-dsh <cmd>] [--remote-cwd <abs-dir>]` 先导出包，并在源会话目录中按下一 epoch 写入持久 `handed-off` 围栏，然后调用系统 `ssh`，参数为 `-o BatchMode=yes -o ConnectTimeout=15 -- <destination> <remote command>`。以 `-` 开头、含不安全字符或 shell 元字符的目标，以及相对 `remote-cwd` 都会被拒绝；远端命令经过 shell 引用并执行 `dsh session import -`，可选传入 `--cwd <remote-cwd>`。主机密钥校验沿用用户的 ssh 配置，命令绝不关闭它。远端成功时源保持 handed-off 只读（读取、审计与导出仍可用）；明确的非 255 失败会恢复先前的围栏，而超时、信号、缺少退出码、`ENOENT`/`EACCES` 之外的 spawn 失败、ssh 255 与 ssh 异常都会保持源 handed-off 并报告远端结果未知。不提供自动解锁命令。
+
+三个子命令都把 JSON 摘要作为 stdout 最后一行输出（前面可有人类可读的 rebind 或 handoff 通知），失败时将 `dsh session: ...` 写到 stderr 并以 1 退出，且不改变 Session 日志格式、事件类型与 `SESSION_FORMAT_VERSION`。写入围栏 sidecar 记录在 [JSONL 持久化 README](../../../packages/session/session-persistence-jsonl/README.zh.md)。
+
 ## Web Profile
 
 `dsh web` 使用 profile 简写。启动器先解析自身的 flag，其余 flag 属于 web 应用，由组合包中的普通提供方解析。`--host` 与 `--port` 覆盖组合的监听器取值，`--tls-cert`/`--tls-key` 则设置监听器的 `tls` 证书对。host 必须指名一个具体的本机地址，不能是通配地址（`--host 0.0.0.0` 会以用法错误退出）；`hostname -i` 可能列出多个，请只传一个。可重复的 `--trusted-host` 值会收集到 `ctx.webStartup.trustedHosts`；部署表达式可以添加自己的 authority。`--no-open` 只对本次调用关闭默认浏览器交接。客户端插件 HMR（热模块替换）接收器始终挂载，在 `pnpm run dev:web` 重建客户端 bundle 之前保持空闲；该命令先构建一次，再启动这同一个启动器并持续重建客户端 bundle，加 `--no-serve` 则只运行 watcher、配合别处启动的 `dsh web`。

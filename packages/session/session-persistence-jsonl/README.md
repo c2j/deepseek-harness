@@ -68,6 +68,7 @@ Each session gets a session-owned directory under a readable project directory. 
       session.v1.jsonl           # released v1, raw root
       session.v2.jsonl           # released v2, raw root
       session.v3.jsonl           # released v3/current, raw root; later versions use vN
+      session.fence.json         # optional durable write-fence sidecar, outside the log format
 ```
 
 Session ids are injectively escaped to one safe path segment before use (no traversal, no collision). The normalized cwd keeps the project directory readable for navigation; cwd strings that normalize alike share a project directory while session ids still select distinct session directories. Runtime operations select the numerically highest canonical generation, and format-refusal diagnostics name that absolute path so an operator can find the raw log a build refused to interpret.
@@ -77,6 +78,8 @@ Session ids are injectively escaped to one safe path segment before use (no trav
 A session is materialized lazily: `create(header)` writes nothing and returns the owned write handle, and the handle's first `append` writes and `fsync`s the encoded header and first batch through a no-overwrite publish — so a created-but-never-appended session leaves nothing on disk unless its owner calls `handle.flush()`, which publishes one header frame without an event. Each subsequent batch appends lines or one compressed frame and `fsync`s before the append resolves; a caught write or sync failure rolls the file back to its prior length. Committed events are never rewritten. After a crash, the stored log keeps its interrupted final turn — every record in the committed prefix survives, and the resuming reader appends synthetic closers through its write handle. An incomplete final raw line is discarded. A torn final Zstandard frame contributes only its complete decoded JSONL records; a write handle truncates the torn bytes and durably rewrites those recovered records before its first new batch. Checksum, decompression, or structural failure in a complete committed frame rejects as corruption.
 
 The current-generation scanner applies the current codec owner’s structural admission checks before recoverable-tail handling. Retired required PTC tags and `request/header.header.system` refuse the file even after an earlier malformed row; recovery never truncates them as ordinary damaged tail data.
+
+An optional durable write-fence sidecar (`session.fence.json`) can sit beside a session's log. It records `state` (`handed-off` or `accepted`), a positive safe-integer `epoch`, the writing `owner`, and an ISO-8601 UTC timestamp in a versioned JSON document; a missing sidecar means no fence and epoch `0`. A write open or create refuses `handed-off` on the first write attempt and captures the fence epoch, and every append, flush, and torn-tail repair re-reads the sidecar before writing or repairing: a `handed-off` state, a changed epoch, or a vanished marker on an accepted handle rejects with `SessionOwnershipLostError` without changing log bytes. A malformed sidecar rejects with `SessionPersistenceCorruptionError`. Read opens and exports remain allowed for `handed-off` sessions. The sidecar is deliberately outside the log format, so physical framing and `SESSION_FORMAT_VERSION` do not change.
 
 Unloading the backend waits for the consumer unloads it triggers through `sessionPersistence` injection before removing live-event listeners and draining and closing remaining handles. Consumers must register cleanup in that injecting scope; unrelated scopes and explicit Session or handle closure have their own lifetimes. Programmatic mounting uses the plugin namespace (`import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'`) with `ctx.plugin`; access storage through `ctx.sessionPersistence`.
 
@@ -121,6 +124,7 @@ The default artifact is a standard concatenation of independent Zstandard frames
 | [`src/migration-verifier.ts`](src/migration-verifier.ts) | Worker lifecycle for staged and competing-generation verification |
 | [`src/zstd.ts`](src/zstd.ts) | Zstandard frame compression, decoding, and frame scanning |
 | [`src/win32.ts`](src/win32.ts) | Windows write-through publish and directory creation |
+| [`src/fence.ts`](src/fence.ts) | Durable `session.fence.json` read/write, epoch capture, and pre-write freshness checks |
 
 </details>
 
@@ -169,6 +173,7 @@ These limits define when this backend is a poor fit or needs special operational
 - **Concurrent root disposal is not ordered** — Cordis can remove already-disposing consumers from its registry before the provider can join their cleanup. Dependency ordering here covers consumer unloads triggered by removing this provider.
 - **POSIX materialization requires hard-link support** — first append uses `link()` so same-id races fail instead of overwriting a committed log; Windows uses write-through rename without replacement.
 - **POSIX writes require the matching prebuilt system addon** — [`node-addon-system`](../../../native/system/README.md) supplies asynchronous flock without consumer-side compilation. A missing addon rejects write ownership; Windows retains its semaphore implementation.
+- **The write fence is advisory outside this backend** — older harness builds ignore `session.fence.json`, and files copied around the backend without carrying or checking the sidecar bypass the fence; the fence protects writers that open and write through this JSONL backend and cooperative transfer commands.
 
 <a id="dev-note"></a>
 ### Dev Note

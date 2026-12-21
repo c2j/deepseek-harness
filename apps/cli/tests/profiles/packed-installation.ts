@@ -70,13 +70,24 @@ export interface PackedInstallation {
   packageCommand: (args: string[], cwd: string) => Promise<{ stdout: string; stderr: string }>
 }
 
+/** Options for {@link createPackedInstallation}. */
+export interface CreatePackedInstallationOptions {
+  /** Include the host's native platform package so Session writes can use POSIX flock. */
+  readonly includeHostPlatformPackage?: boolean
+}
+
 /** Build the packed product closure and additional packages without changing workspace dependency links.
- * Native confinement and Session-writing operations are outside this idle-profile fixture.
+ * Native confinement and Session-writing operations are outside this idle-profile fixture unless requested.
  * @param temporaryPrefix - Unique temporary-directory prefix identifying the owning test.
  * @param extraPackages - Additional workspace packages to pack without installing in the product.
+ * @param options - Optional runtime capabilities to include in the packed product.
  * @returns Isolated installation paths, tarballs, environment, and checked pnpm invocation.
  */
-export async function createPackedInstallation(temporaryPrefix: string, extraPackages: readonly string[]): Promise<PackedInstallation> {
+export async function createPackedInstallation(
+  temporaryPrefix: string,
+  extraPackages: readonly string[],
+  options: CreatePackedInstallationOptions = {},
+): Promise<PackedInstallation> {
   const temporary = await realpath(await mkdtemp(join(tmpdir(), temporaryPrefix)))
   onTestFinished(() => rm(temporary, { recursive: true, force: true }))
   const installation = join(temporary, 'installation')
@@ -118,15 +129,19 @@ export async function createPackedInstallation(temporaryPrefix: string, extraPac
   const closure = packedWorkspaceClosure('@deepseek-ai/dsh', packages)
   // These idle-profile tests create no Session or confined process. The native
   // platform packages load lazily for those operations and have separate smokes.
-  const supportsIdleProfile = (member: WorkspacePackage) => (
-    !member.name.startsWith('@deepseek-ai/node-addon-system-')
-    && (!Array.isArray(member.manifest.os) || member.manifest.os.includes(process.platform))
-    && (!Array.isArray(member.manifest.cpu) || member.manifest.cpu.includes(process.arch))
+  const hostPlatformPackage = `@deepseek-ai/node-addon-system-${process.platform}-${process.arch}`
+  const supportsRuntime = (member: WorkspacePackage) => (
+    (options.includeHostPlatformPackage === true && member.name === hostPlatformPackage)
+    || (
+      !member.name.startsWith('@deepseek-ai/node-addon-system-')
+      && (!Array.isArray(member.manifest.os) || member.manifest.os.includes(process.platform))
+      && (!Array.isArray(member.manifest.cpu) || member.manifest.cpu.includes(process.arch))
+    )
   )
-  const runtimeMembers = closure.filter(supportsIdleProfile)
+  const runtimeMembers = closure.filter(supportsRuntime)
   const members = new Map(runtimeMembers.map(member => [member.name, member]))
   for (const name of extraPackages) {
-    for (const member of packedWorkspaceClosure(name, packages).filter(supportsIdleProfile)) members.set(member.name, member)
+    for (const member of packedWorkspaceClosure(name, packages).filter(supportsRuntime)) members.set(member.name, member)
   }
   // Packing reads package-owned files; installation never runs in the workspace.
   await packageCommand([

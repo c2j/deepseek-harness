@@ -1,7 +1,7 @@
 # dsh 会话转移 Phase 1 MVP 设计（Q3 rebind、Q4 fence、三命令）
 
 - 日期：2026-12-22
-- 基线：`v0.2.1-rc.2`（tag `dsh-v0.2.1-rc.2`，分支 `c2j/dsh-phase0` 起点；spike 报告提交 `4a71d07`）
+- 基线：`v0.2.1-rc.2`（tag `dsh-v0.2.1-rc.2`，分支 `c2j/dsh-phase0` 起点；spike 报告已提交于本分支）
 - 前置报告：[Phase 0 Spike 报告](../session-transfer-phase0/2026-12-22-spike-report.md)
 - 范围：Phase 1 MVP 设计先行文档。本文覆盖 Q3 rebind 设计、Q4 fence 机制、`dsh session export` / `import` / `transfer` 三命令语义、包格式、安全红线与测试映射；实现按本文逐条落地。
 - 边界：不修改上游会话存储格式核心（不新增会话日志事件、不改 `SESSION_FORMAT_VERSION`、不改 JSONL 日志帧格式）；fence 使用会话目录内独立持久 sidecar；不动未跟踪 `EvoBuddy/`；清理只用显式固定路径；不 push。
@@ -129,7 +129,7 @@ CLI rebind 在导入时完成 header 改写与落盘，因此后续官方 `Sessi
 在 JSONL 后端写路径上增加统一 `assertWriteOwnership`（读 marker 并比对 state/epoch）：
 
 1. `open(id, "write")`：取得 kernel `flock` 并解析 stored log 后、发布迁移或返回 handle 前校验；handed-off 或 epoch 不匹配（含期望 >0 但标记缺失）抛 `SessionOwnershipLostError`。迁移发布前拒绝，避免复活实例迁移旧日志。释放租约与 claim 保持原清理路径。
-2. `create(header)` 后首次 materialize（`ensureLease` 之后、写 header 之前）：若有已存在 marker（handed-off 或 accepted epoch 与 handle 期望不一致）拒绝；期望 0 且无 marker 正常。
+2. `create(header)`：若现存 fence 可读，立即解析并拒绝 handed-off（accepted 则绑定其 epoch）；项目路径不可达等存储故障不在 create 暴露，保持会话懒物化。首次 materialize（`ensureLease` 之后、写 header 之前）仍按同一 freshness 规则校验：handed-off 或 accepted epoch 与 handle 期望不一致时拒绝，期望 0 且无 marker 正常。
 3. `append` / 批量 `persistContiguous`：在 `ensureLease()` 之后、任何 torn tail 修复截断、recovered tail 重写、`persistBatch` 之前重读 marker；拒绝时不得产生任何字节写入或修复。
 4. `flush()`：即使 `state.materialized` 为 true 的早返回路径也必须先校验（flush 是持久性屏障，不能在 handed-off 后静默成功）；materialize 分支在 `persistHeader` 前校验。
 5. 读取路径不因 handed-off 被阻断（旧会话仍可导出/审阅读取）；只有写/修复被拒。源 handle 在 handoff 后语义上只读：后续 append/flush/repair 均以 `SessionOwnershipLostError` 失败，checkpoint-policy 的 fail-closed flush 会把受保护错误传播给调用方，不继续模型/工具步骤。
@@ -178,7 +178,7 @@ CLI rebind 在导入时完成 header 改写与落盘，因此后续官方 `Sessi
 
 1. `<id>` 语义同 export；`--to` 必填且校验主机字符串（拒绝以 `-` 开头/非法字符）。
 2. 源端按 4.4 获取独占写租约、确认平衡空闲、构建 transfer 包（与 export 相同内容，但 manifest `fence:{required:true, epoch:N+1}`），原子写入源目录 handed-off marker（需要源已存在 marker 则 epoch 递增；无 marker 则 epoch=1），保持源 handler 不写日志且随后关闭/封存。
-3. 通过 `ssh -o BatchMode=yes -o ConnectTimeout=15 <dest> -- <remoteCmd>`（不覆盖用户 ssh_config 主机密钥策略；无 `--` 支持的实现则引用 host 并校验）把包经 stdin 传给远端 `dsh session import -`（默认 `dsh session import -`；`--remote-dsh` 仅允许安全命令字符串，shell 引用整体，`--remote-cwd` 作为 `--cwd` 传递）。转发远端 stderr，收集 stdout 报告。
+3. 通过 `ssh -o BatchMode=yes -o ConnectTimeout=15 -- <dest> <remoteCmd>` 把包经 stdin 传给远端 `dsh session import -`（OpenSSH 的 `--` 位于 destination 之前以终止选项解析，同时 `--to` 拒绝以 `-` 开头或含非法字符的 host；不覆盖用户 ssh_config 主机密钥策略；默认远端命令 `dsh session import -`，`--remote-dsh` 仅允许安全命令字符串并整体 shell 引用，`--remote-cwd` 作为 `--cwd` 传递）。转发远端 stderr，收集 stdout 报告。
 4. 成功退出则保留源 handed-off（只读封存），stdout 输出 transfer 报告与源封存提示；明确失败（ssh 非零且未出现不确定）按 4.4 回滚 marker；超时/连接中断等结果未知保持 handed-off 并报未知结果。
 5. 凭据绝不随包传输；ssh 加密；无人值守由 BatchMode + 远端非交互导入保证；失败信息包含下一步可操作提示（源是否仍封存、目标是否需人工核对）。
 

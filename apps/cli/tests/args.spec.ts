@@ -247,6 +247,55 @@ describe('parseDshArgs', () => {
     expect(exitCode(['--from-default-profile', 'web', 'plugin', '--profile', 'x', 'add', 'y'])).toBe(1)
   })
 
+  it('routes reserved session commands without expanding them as profiles', () => {
+    expect(parse(['session', 'export', 'abc']))
+      .toEqual({ mode: 'session', command: 'export', id: 'abc', output: undefined })
+    expect(parse(['session', 'export', 'abc', '--output', 'out.zip']))
+      .toEqual({ mode: 'session', command: 'export', id: 'abc', output: 'out.zip' })
+    expect(parse(['session', 'import', 'pkg.zip']))
+      .toEqual({ mode: 'session', command: 'import', file: 'pkg.zip', cwd: undefined })
+    expect(parse(['session', 'import', '-', '--cwd', '/work']))
+      .toEqual({ mode: 'session', command: 'import', file: '-', cwd: '/work' })
+    expect(parse(['session', 'transfer', 'abc', '--to', 'user@host']))
+      .toEqual({ mode: 'session', command: 'transfer', id: 'abc', to: 'user@host', remoteDsh: undefined, remoteCwd: undefined })
+    expect(parse(['session', 'transfer', 'abc', '--to', 'user@host', '--remote-dsh', '/opt/dsh', '--remote-cwd', '/work']))
+      .toEqual({ mode: 'session', command: 'transfer', id: 'abc', to: 'user@host', remoteDsh: '/opt/dsh', remoteCwd: '/work' })
+    expect(parse(['--profile', 'session'])).toMatchObject({ mode: 'profile', profile: 'session' })
+  })
+
+  it.each([
+    ['session'],
+    ['session', 'unknown'],
+    ['session', 'export'],
+    ['session', 'export', ''],
+    ['session', 'export', 'abc', '--output', ''],
+    ['session', 'export', 'abc', '--bogus'],
+    ['session', 'import'],
+    ['session', 'import', ''],
+    ['session', 'import', 'pkg.zip', '--cwd', ''],
+    ['session', 'import', 'pkg.zip', '--bogus'],
+    ['session', 'transfer'],
+    ['session', 'transfer', 'abc'],
+    ['session', 'transfer', 'abc', '--to', ''],
+    ['session', 'transfer', 'abc', '--to', 'h', '--remote-dsh', ''],
+    ['session', 'transfer', 'abc', '--to', 'h', '--remote-cwd', ''],
+    ['session', 'transfer', 'abc', '--to', 'h', '--bogus'],
+  ])('rejects invalid session invocation %j', (...argv: string[]) => {
+    expect(exitCode(argv)).toBe(1)
+  })
+
+  it.each([
+    ['session', '--help', 'session'],
+    ['session', 'export', '--help', 'session export'],
+    ['session', 'import', '--help', 'session import'],
+    ['session', 'transfer', '--help', 'session transfer'],
+  ])('prints session command help for %j', (...argv: string[]) => {
+    const expected = argv.pop() as string
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true)
+    expect(exitCode(argv)).toBe(0)
+    expect(stdout.mock.calls.map(([chunk]) => String(chunk)).join('')).toContain(`Usage: dsh ${expected}`)
+  })
+
   it('keeps its own help for an invocation with no app to hand it to', () => {
     const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true)
     expect(exitCode(['--help'])).toBe(0)
