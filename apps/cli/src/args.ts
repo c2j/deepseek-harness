@@ -11,7 +11,8 @@
  * and `dsh --profile web -h` prints the web app's help, not this one's.
  *
  * `dsh <name>` abbreviates `dsh --profile <name>`; `plugin` manages a profile's
- * plugin dependencies by forwarding to pnpm.
+ * plugin dependencies by forwarding to pnpm, and `session` packages, imports,
+ * or transfers a persisted session.
  * @module @deepseek-ai/dsh/args
  */
 
@@ -57,8 +58,43 @@ interface PluginInvocation {
   args: string[]
 }
 
+/** Export one idle session into a transfer package. */
+export interface SessionExportInvocation {
+  mode: 'session'
+  command: 'export'
+  id: string
+  output?: string | undefined
+}
+
+/** Import one transfer package, optionally rebinding its cwd. */
+export interface SessionImportInvocation {
+  mode: 'session'
+  command: 'import'
+  /** Package path, or `-` to read the archive from stdin. */
+  file: string
+  cwd?: string | undefined
+}
+
+/** Transfer one idle session to a remote installation over ssh. */
+export interface SessionTransferInvocation {
+  mode: 'session'
+  command: 'transfer'
+  id: string
+  to: string
+  remoteDsh?: string | undefined
+  remoteCwd?: string | undefined
+}
+
+/** A `dsh session` subcommand invocation. */
+export type SessionInvocation = SessionExportInvocation | SessionImportInvocation | SessionTransferInvocation
+
 /** The resolved `dsh` invocation. Help, version, and errors exit inside {@link parseDshArgs}. */
-export type DshInvocation = ProfileInvocation | DumpConfigInvocation | DumpConfigSchemaInvocation | PluginInvocation
+export type DshInvocation =
+  | ProfileInvocation
+  | DumpConfigInvocation
+  | DumpConfigSchemaInvocation
+  | PluginInvocation
+  | SessionInvocation
 
 /** Launcher flags for profile boot and configuration dumps. */
 interface BootOptions {
@@ -97,6 +133,10 @@ Examples:
   dsh tui --resume <session>                arguments after the launcher flags reach the app
   dsh web --help                            the web app's own flags and help
   dsh plugin --profile tui add <package>    install a plugin into the tui profile
+  dsh session export <id>                   export an idle session to <id>.dsh-session.zip
+  dsh session import <file|-> [--cwd <abs>] import a session package (optionally rebinding cwd)
+  dsh session transfer <id> --to <user@host>
+                                            export and import over ssh, sealing the source
 `
 
 /**
@@ -152,7 +192,7 @@ export function parseDshArgs(argv: readonly string[], version: string, manageDes
   program
     .name('dsh')
     .version(version, '-V, --version', 'output the version number')
-    .usage('[--profile] <name> [options] [app-args...]\n       dsh plugin --profile <name> <pnpm-args...>')
+    .usage('[--profile] <name> [options] [app-args...]\n       dsh plugin --profile <name> <pnpm-args...>\n       dsh session export|import|transfer ...')
     .description('dsh: boot a DeepSeek Harness profile — an ordered stack of plugin-bundle patch layers under your own overrides.')
     .addHelpText('after', HELP_EXAMPLES)
     .exitOverride()
@@ -202,8 +242,75 @@ export function parseDshArgs(argv: readonly string[], version: string, manageDes
       })
   }
 
+  if (first === 'session') {
+    const session = program.command('session')
+      .description('export, import, or transfer a persisted session')
+      .helpOption('-h, --help', 'show this help')
+      .helpCommand(false)
+      .exitOverride()
+      .allowUnknownOption(false)
+      .allowExcessArguments(false)
+      .passThroughOptions(false)
+    session.command('export')
+      .description('export an idle session into a transfer package')
+      .helpOption('-h, --help', 'show this help')
+      .exitOverride()
+      .allowUnknownOption(false)
+      .allowExcessArguments(false)
+      .passThroughOptions(false)
+      .argument('<id>', 'session id to export')
+      .option('--output <file>', 'output package path (default: <cwd>/<id>.dsh-session.zip)')
+      .action((id: string, options: { output?: string }) => {
+        if (id.length === 0) program.error('error: session id must be non-empty')
+        if (options.output === '') program.error('error: --output needs a file path')
+        resolved = { mode: 'session', command: 'export', id, output: options.output }
+      })
+    session.command('import')
+      .description('import a session package, optionally rebinding its working directory')
+      .helpOption('-h, --help', 'show this help')
+      .exitOverride()
+      .allowUnknownOption(false)
+      .allowExcessArguments(false)
+      .passThroughOptions(false)
+      .argument('<file>', 'package file, or - to read from stdin')
+      .option('--cwd <abs-dir>', 'existing absolute directory to rebind the imported session to')
+      .action((file: string, options: { cwd?: string }) => {
+        if (file.length === 0) program.error('error: package file must be non-empty')
+        if (options.cwd === '') program.error('error: --cwd needs an absolute directory')
+        resolved = { mode: 'session', command: 'import', file, cwd: options.cwd }
+      })
+    session.command('transfer')
+      .description('transfer an idle session to a remote installation over ssh')
+      .helpOption('-h, --help', 'show this help')
+      .exitOverride()
+      .allowUnknownOption(false)
+      .allowExcessArguments(false)
+      .passThroughOptions(false)
+      .argument('<id>', 'session id to transfer')
+      .requiredOption('--to <user@host>', 'remote ssh destination')
+      .option('--remote-dsh <cmd>', 'remote dsh executable path or command name (default: dsh)')
+      .option('--remote-cwd <abs-dir>', 'absolute directory on the remote host passed as --cwd')
+      .action((id: string, options: { to: string; remoteDsh?: string; remoteCwd?: string }) => {
+        if (id.length === 0) program.error('error: session id must be non-empty')
+        if (options.to === '') program.error('error: --to needs a destination')
+        if (options.remoteDsh === '') program.error('error: --remote-dsh needs a command')
+        if (options.remoteCwd === '') program.error('error: --remote-cwd needs an absolute directory')
+        resolved = {
+          mode: 'session',
+          command: 'transfer',
+          id,
+          to: options.to,
+          remoteDsh: options.remoteDsh,
+          remoteCwd: options.remoteCwd,
+        }
+      })
+    session.action(() => {
+      program.error('error: session needs a subcommand: export, import, or transfer')
+    })
+  }
+
   try {
-    const expanded = first !== undefined && !first.startsWith('-') && first !== 'plugin'
+    const expanded = first !== undefined && !first.startsWith('-') && first !== 'plugin' && first !== 'session'
       ? ['--profile', ...argv]
       : argv
     program.parse(expanded, { from: 'user' })

@@ -49,12 +49,10 @@ export class SessionReadOnlyError extends Error {
 }
 
 /**
- * A write handle's ownership is permanently gone: its lease expired, a renewal
- * failed, or the durable ownership record no longer names this handle. The
- * handle never re-acquires ownership — close it and reopen for write.
- *
- * Declared for the cross-process lease layer; the shipped in-process backends
- * never throw it yet.
+ * A write handle's ownership is permanently gone: a durable handoff fence
+ * sealed the source session, the fence epoch changed, or the ownership record
+ * no longer names this handle. The handle never re-acquires ownership — close
+ * it and reopen for write.
  */
 export class SessionOwnershipLostError extends Error {
   /** @param sessionId - the session whose write ownership this handle lost. */

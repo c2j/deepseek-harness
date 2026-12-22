@@ -76,6 +76,18 @@
     },
     {
       "path": "../../packages/util/atomic-write"
+    },
+    {
+      "path": "../../packages/session/session-persistence"
+    },
+    {
+      "path": "../../packages/session/session-persistence-jsonl"
+    },
+    {
+      "path": "../../packages/session/session-format"
+    },
+    {
+      "path": "../../packages/session/session-format-catalog"
     }
   ]
 }

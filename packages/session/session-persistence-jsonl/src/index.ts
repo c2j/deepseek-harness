@@ -47,6 +47,7 @@ import {
 import { ensureDurableDirectoryWin32, publishNewFileWin32 } from './win32.ts'
 import { verifyCurrentGenerationInWorker } from './migration-verifier.ts'
 import { prepareCatalogFacts } from './catalog-migration.ts'
+import { assertSessionWriteOwnership, openSessionWriteFence } from './fence.ts'
 import {
   JsonlGenerationSourceChangedError,
   JsonlGenerationUnsupportedMigrationError,
@@ -58,6 +59,27 @@ import {
 } from './generation.ts'
 
 export type { JsonlCompression } from './format.ts'
+export {
+  encodeSegment,
+  generationLogFilename,
+  generationLogPath,
+  logPath,
+  logSuffix,
+  projectDir,
+  projectKey,
+  sessionDir,
+} from './format.ts'
+export {
+  SESSION_FENCE_FILENAME,
+  assertSessionWriteOwnership,
+  clearSessionFence,
+  fencePath,
+  openSessionWriteFence,
+  readSessionFence,
+  writeSessionFence,
+  type SessionFence,
+  type SessionFenceState,
+} from './fence.ts'
 
 /**
  * Internal handoff-reuse policy, not deployment configuration: a cold
@@ -370,12 +392,25 @@ class JsonlSessionPersistence extends SessionPersistence {
       throw new SessionAlreadyExistsError(snapshot.id)
     }
     options?.signal?.throwIfAborted()
+    let expectedEpoch = 0
+    try {
+      expectedEpoch = await openSessionWriteFence(sessionDir(this.root, snapshot.cwd, snapshot.id), snapshot.id)
+    } catch (error: unknown) {
+      // Create stays lazy: an inaccessible project path reports its storage
+      // fault at the first materializing write, not while resolving a fence.
+      if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOTDIR') throw error
+    }
     // No lock yet: before materialization there is no durable artifact for
     // another process to contend over, so the handle acquires the lock right
     // before its first log bytes publish (ensureLease); an unmaterialized
     // session leaves no filesystem footprint at all.
     this.tracker.registerCreated(snapshot, inheritedEventCount)
-    return this.tracker.adopt(new JsonlSessionHandle(this, snapshot.id, snapshot, 'write', { cursor: 0, materialized: false, inheritedEventCount }))
+    return this.tracker.adopt(new JsonlSessionHandle(this, snapshot.id, snapshot, 'write', {
+      cursor: 0,
+      materialized: false,
+      inheritedEventCount,
+      expectedEpoch,
+    }))
   }
 
   /**
@@ -392,7 +427,12 @@ class JsonlSessionPersistence extends SessionPersistence {
     const pending = this.tracker.pendingOf(id)
     if (access === 'read') {
       if (pending !== undefined) {
-        return this.tracker.adopt(new JsonlSessionHandle(this, id, pending.header, 'read', { cursor: 0, materialized: false, inheritedEventCount: pending.inheritedEventCount }))
+        return this.tracker.adopt(new JsonlSessionHandle(this, id, pending.header, 'read', {
+          cursor: 0,
+          materialized: false,
+          inheritedEventCount: pending.inheritedEventCount,
+          expectedEpoch: 0,
+        }))
       }
       let stored: StoredLog
       try {
@@ -408,12 +448,14 @@ class JsonlSessionPersistence extends SessionPersistence {
           materialized: true,
           inheritedEventCount: stored.inheritedEventCount,
           primed: stored,
+          expectedEpoch: 0,
         }
       } else {
         state = {
           cursor: 0,
           materialized: true,
           inheritedEventCount: stored.inheritedEventCount,
+          expectedEpoch: 0,
         }
       }
       return this.tracker.adopt(new JsonlSessionHandle(this, id, stored.meta, 'read', state))
@@ -426,6 +468,7 @@ class JsonlSessionPersistence extends SessionPersistence {
       const resolved = await this.findLog(id, options?.signal)
       if (resolved === undefined) throw new SessionPersistenceNotFoundError(id)
       lease = await this.acquireLease(id, undefined, dirname(resolved.currentPath))
+      const expectedEpoch = await openSessionWriteFence(dirname(resolved.currentPath), id)
       const prepared = await this.requireStoredLog(id, options?.signal)
       options?.signal?.throwIfAborted()
       let stored: CurrentStoredLog
@@ -442,6 +485,7 @@ class JsonlSessionPersistence extends SessionPersistence {
         recoveredTail: stored.recoveredTail,
         inheritedEventCount: stored.inheritedEventCount,
         primed: stored,
+        expectedEpoch,
       }, lease))
     } catch (error) {
       // Free the in-process claim no matter how the kernel-lock release
@@ -986,6 +1030,17 @@ class JsonlSessionPersistence extends SessionPersistence {
     // the session directory — the last moment the directory can be absent.
     await this.rejectOppositeArtifact(header.cwd, header.id)
     return this.acquireLease(header.id, header.cwd)
+  }
+
+  /**
+   * Verify the session's durable fence still permits this write handle's epoch.
+   * @param header - the handle's stored header (cwd and id name the session directory).
+   * @param expectedEpoch - write epoch captured when the handle opened or was created.
+   * @returns settlement when writing may proceed.
+   * @throws {SessionOwnershipLostError} when the session was handed off or its epoch changed.
+   */
+  async assertWriteOwnership(header: SessionHeader, expectedEpoch: number): Promise<void> {
+    await assertSessionWriteOwnership(sessionDir(this.root, header.cwd, header.id), header.id, expectedEpoch)
   }
 
   /** Decode complete frames and retain complete JSONL records from a torn final frame. */

@@ -13,6 +13,10 @@
 
 - [`dsh`](#dsh)
 - [`dsh plugin`](#dsh-plugin)
+- [`dsh session`](#dsh-session)
+- [`dsh session export`](#dsh-session-export)
+- [`dsh session import`](#dsh-session-import)
+- [`dsh session transfer`](#dsh-session-transfer)
 - [`dsh acp`](#dsh-acp)
 - [`dsh headless`](#dsh-headless)
 - [`dsh sdk`](#dsh-sdk)
@@ -27,6 +31,7 @@
 ```text
 Usage: dsh [--profile] <name> [options] [app-args...]
        dsh plugin --profile <name> <pnpm-args...>
+       dsh session export|import|transfer ...
 
 dsh: boot a DeepSeek Harness profile — an ordered stack of plugin-bundle patch
 layers under your own overrides.
@@ -57,6 +62,10 @@ Examples:
   dsh tui --resume <session>                arguments after the launcher flags reach the app
   dsh web --help                            the web app's own flags and help
   dsh plugin --profile tui add <package>    install a plugin into the tui profile
+  dsh session export <id>                   export an idle session to <id>.dsh-session.zip
+  dsh session import <file|-> [--cwd <abs>] import a session package (optionally rebinding cwd)
+  dsh session transfer <id> --to <user@host>
+                                            export and import over ssh, sealing the source
 
 ```
 
@@ -79,6 +88,84 @@ Options:
   --profile <name>  the profile whose plugins to manage (initialized on first
                     use)
   -h, --help        show this help
+```
+
+<a id="dsh-session"></a>
+## `dsh session`
+
+调用方式: `dsh session --help`
+
+```text
+Usage: dsh session [options] [command]
+
+export, import, or transfer a persisted session
+
+Options:
+  -h, --help               show this help
+
+Commands:
+  export [options] <id>    export an idle session into a transfer package
+  import [options] <file>  import a session package, optionally rebinding its
+                           working directory
+  transfer [options] <id>  transfer an idle session to a remote installation
+                           over ssh
+```
+
+<a id="dsh-session-export"></a>
+## `dsh session export`
+
+调用方式: `dsh session export --help`
+
+```text
+Usage: dsh session export [options] <id>
+
+export an idle session into a transfer package
+
+Arguments:
+  id               session id to export
+
+Options:
+  --output <file>  output package path (default: <cwd>/<id>.dsh-session.zip)
+  -h, --help       show this help
+```
+
+<a id="dsh-session-import"></a>
+## `dsh session import`
+
+调用方式: `dsh session import --help`
+
+```text
+Usage: dsh session import [options] <file>
+
+import a session package, optionally rebinding its working directory
+
+Arguments:
+  file             package file, or - to read from stdin
+
+Options:
+  --cwd <abs-dir>  existing absolute directory to rebind the imported session to
+  -h, --help       show this help
+```
+
+<a id="dsh-session-transfer"></a>
+## `dsh session transfer`
+
+调用方式: `dsh session transfer --help`
+
+```text
+Usage: dsh session transfer [options] <id>
+
+transfer an idle session to a remote installation over ssh
+
+Arguments:
+  id                      session id to transfer
+
+Options:
+  --to <user@host>        remote ssh destination
+  --remote-dsh <cmd>      remote dsh executable path or command name (default:
+                          dsh)
+  --remote-cwd <abs-dir>  absolute directory on the remote host passed as --cwd
+  -h, --help              show this help
 ```
 
 <a id="dsh-acp"></a>

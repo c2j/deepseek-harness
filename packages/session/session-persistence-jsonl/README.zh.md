@@ -68,6 +68,7 @@ kind: "package-reference"
       session.v1.jsonl           # released v1, raw root
       session.v2.jsonl           # released v2, raw root
       session.v3.jsonl           # released v3/current, raw root; later versions use vN
+      session.fence.json         # optional durable write-fence sidecar, outside the log format
 ```
 
 会话 id 在使用前被单射转义为一个安全路径段（无遍历、无冲突）。规范化 cwd 让项目目录保持可读、便于导航；规范化相同的 cwd 字符串共享项目目录，而会话 id 仍选择不同会话目录。运行时操作选择数值最高的规范 generation，格式拒绝诊断会点名该绝对路径，让操作者能找到构建拒绝解读的原始日志。
@@ -77,6 +78,8 @@ kind: "package-reference"
 会话延迟实体化：`create(header)` 不写入任何内容并返回持有的写句柄，句柄的第一次 `append` 通过无覆盖发布写入并 `fsync` 编码后的 header 与第一批——因此已创建但从未 append 的会话不留下任何磁盘内容，除非其所有者调用 `handle.flush()`，以无事件的单个 header 帧发布它。后续每个批次追加行或一个压缩帧，并在 append 完成前 `fsync`；捕获到写入或同步失败时把文件回滚到之前的字节长度。已提交事件绝不重写。崩溃后，已存储日志保留被中断的最终轮次——已提交前缀中的每条记录都保留下来，由执行恢复的读方通过其写句柄追加合成 closer。不完整的最终原始行会被丢弃。撕裂的最终 Zstandard 帧只贡献其中完整解码出的 JSONL 记录；写句柄会截掉撕裂字节，并在第一次新批次之前持久重写这些恢复出的记录。完整已提交帧中的校验和、解压或结构失败以损坏拒绝。
 
 当前代际扫描器在处理可恢复尾部之前，执行当前编解码器所有者的结构准入检查。已退役的必需 PTC 标签与 `request/header.header.system` 即使出现在较早的畸形行之后也会导致文件被拒绝；恢复绝不将它们作为普通损坏尾部数据截断。
+
+可选的持久写入围栏 sidecar（`session.fence.json`）可与会话日志同目录存在。它以带版本的 JSON 文档记录 `state`（`handed-off` 或 `accepted`）、正安全整数 `epoch`、写入方 `owner` 与 ISO-8601 UTC 时间戳；缺失 sidecar 表示无围栏且 epoch 为 `0`。写 open 或 create 在首次写入尝试时拒绝 `handed-off` 并捕获围栏 epoch，每次 append、flush 与撕裂尾部修复在写入或修复前都会重新读取 sidecar：`handed-off`、epoch 变化，或已接受的句柄发现标记消失时，都会以 `SessionOwnershipLostError` 拒绝且不改变日志字节。损坏的 sidecar 以 `SessionPersistenceCorruptionError` 拒绝。对 `handed-off` 会话的读 open 与导出仍被允许。该 sidecar 有意置于日志格式之外，因此物理分帧与 `SESSION_FORMAT_VERSION` 不变。
 
 卸载后端时，会先等待经由 `sessionPersistence` 注入所触发的消费者卸载，再移除实时事件监听器、排空并关闭剩余句柄。消费者必须在该注入作用域中注册清理；无依赖关系的作用域，以及显式关闭的 Session 或句柄，各自遵循其生命周期。通过代码挂载时，使用插件命名空间（`import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'`）调用 `ctx.plugin`，并通过 `ctx.sessionPersistence` 访问存储。
 
@@ -121,6 +124,7 @@ kind: "package-reference"
 | [`src/migration-verifier.ts`](src/migration-verifier.ts) | stage 与竞争 generation 校验的 Worker 生命周期 |
 | [`src/zstd.ts`](src/zstd.ts) | Zstandard 帧压缩、解码与帧扫描 |
 | [`src/win32.ts`](src/win32.ts) | Windows write-through 发布与目录创建 |
+| [`src/fence.ts`](src/fence.ts) | 持久 `session.fence.json` 读写、epoch 捕获与写前新鲜度检查 |
 
 </details>
 
@@ -169,6 +173,7 @@ JSONL 存储不修改实时请求前缀。只有重建历史、当前 envelope �
 - **根作用域的并发卸载不保证顺序**——Cordis 可能在提供者等待消费者清理前，已将正在卸载的消费者移出注册表。此处的依赖顺序仅覆盖移除该提供者所触发的消费者卸载。
 - **POSIX 实体化需要硬链接支持**——第一次 append 使用 `link()`，使同 id 竞态失败而不覆盖已提交日志；Windows 使用无替换 write-through rename。
 - **POSIX 写入需要匹配的预编译系统 addon**——[`node-addon-system`](../../../native/system/README.zh.md) 提供异步 flock，无须在用户侧编译。addon 缺失时拒绝写入所有权；Windows 保留其信号量实现。
+- **写入围栏在本后端之外是咨询式的**——旧版 harness 会忽略 `session.fence.json`，绕过后端复制文件且不携带或不检查 sidecar 时会绕过围栏；围栏保护通过此 JSONL 后端打开并写入的写入方以及协作式转移命令。
 
 <a id="dev-note"></a>
 ### 开发备注
