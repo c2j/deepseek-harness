@@ -143,7 +143,7 @@ CLI rebind 在导入时完成 header 改写与落盘，因此后续官方 `Sessi
 4. 远端成功退出：源端保留 handed-off 标记并关闭源 handle；stdout 输出 transfer 结果与源端已封存通知。不删除源数据。
 5. ssh/远端明确失败且源 lease 仍持有、未出现结果未知：清除 handed-off marker 回滚到 handoff 前状态（若回滚失败，保留标记并聚合报错，fail-closed）。
 6. 崩溃/断连导致无法确认远端是否已完成导入：不自动回滚，源端保持 handed-off，错误明确报告「远端结果未知，源端保持只读封存」，由操作者人工核对目标后处理（MVP 不提供自动解锁命令）。这优先避免双写者。
-7. 本地容器/重启形态验证：handoff 后销毁重建持久化 Context/重新打开 write handle 被拒；旧进程存活持有旧 handle 尝试 append/flush 被拒；真实进程重启用子进程/CLI e2e 验证。Mars 真机按验收报告清单补测 Linux flock/rename/ssh 语义；Mars 不可达时保留 blocked 标注。
+7. 本地容器/重启形态验证：handoff 后销毁重建持久化 Context/重新打开 write handle 被拒；旧进程存活持有旧 handle 尝试 append/flush 被拒；真实进程重启用子进程/CLI e2e 验证；容器版三重启形态探针（旧 handle 存活、容器重启、容器销毁重建）按 Owner 授权补充证据。容器重启仅覆盖进程级语义+卷持久化；宿主内核级重启语义 Mars-only。Mars 验收门标注为「容器证据已完成（Owner 授权替代），原生 ext4 回填待 Mars 上电」，Mars 回归后 native ext4 复跑不取消（两套证据并存）。
 
 ### 4.5 旧版本兼容与已知限制
 
@@ -203,7 +203,7 @@ CLI rebind 在导入时完成 header 改写与落盘，因此后续官方 `Sessi
 | 官方 v0→v4 迁移 | 导入 v0 夹具包经官方 catalog 迁移为 v4 并校验；unsupported/malformed/未知必需事件拒绝；ignorable 规则保留 |
 | 凭据与安全 | 包内任何条目不得出现 `.credentials.yaml`/`.env` sentinel；url/ssh 参数引用/拒绝恶意 host；不默认关闭 host key 检查 |
 | 双安装端到端 | 复用 Phase 0 副本安装与 mock provider 记忆标记法：export → 第二安装 import → resume 连续性与模型请求含历史 → transfer/远端 import → 源端复活写入被拒 |
-| Linux/Mars | 非交互尝试 `ssh c2j@Mars` 执行 Linux 语义补测；Mars 离线则在验收报告保留 blocked 标注与真机补测清单 |
+| Linux/Mars | 容器版三重启形态探针完成（旧 handle/容器重启/销毁重建 + Linux flock/rename/ext4 卷语义）；宿主内核级重启与原生 ext4 回填由 Mars 真机完成，当前标注「容器证据已完成（Owner 授权替代），原生 ext4 回填待 Mars 上电」，Mars 回归后两套证据并存 |
 | 真实模型 | 环境 `DEEPSEEK_API_KEY` 返回 402 时，验收报告明确写「真实模型端到端未验证」，并披露 mock provider；密钥恢复后再补真实验证，不阻塞合并 |
 
 ### 6.3 验收口径
